@@ -186,9 +186,13 @@ contains
     character(len=1024) :: elev_bands_nc
     character(len=1024) :: fname_para_pre
     character(len=10)   :: bmi_fuse_mode
+    character(len=64)   :: out_opt
+    integer(i4b)        :: ierr_opt
     integer(i4b) :: iSpat1, iSpat2, ibands
     integer(i4b) :: iunit
     type(PARATT) :: PARAM_META
+    character(len=256) :: out_tag
+    integer(i4b) :: islash, ntag
     real(sp), allocatable :: XPAR(:)
 
     ! --- 0. Parse the BMI config file (3 lines) ---
@@ -205,7 +209,11 @@ contains
     read(iunit, '(a)') file_manager
     read(iunit, '(a)') dom_id
     read(iunit, '(a)') param_file_local
+    out_opt = 'output'
+    read(iunit, '(a)', iostat=ierr_opt) out_opt
+    if (ierr_opt /= 0) out_opt = 'output'
     close(iunit)
+    out_opt = adjustl(trim(out_opt))
     file_manager     = adjustl(trim(file_manager))
     dom_id           = adjustl(trim(dom_id))
     param_file_local = adjustl(trim(param_file_local))
@@ -213,6 +221,8 @@ contains
     write(*,*) 'fuse_bmi: file_manager=[', trim(file_manager), ']'
     write(*,*) 'fuse_bmi: dom_id=[', trim(dom_id), ']'
     write(*,*) 'fuse_bmi: param_file=[', trim(param_file_local), ']'
+    this%output_flag = .not. (out_opt(1:2) == 'no' .or. out_opt(1:2) == 'NO')
+    write(*,*) 'fuse_bmi: write time-series output = ', this%output_flag
 
     if (trim(param_file_local) /= 'none' .and. len_trim(param_file_local) > 0) then
        bmi_fuse_mode = 'run_pre'
@@ -342,12 +352,23 @@ contains
        name_psets(1) = 'default_param_set'
     end if
 
-    FNAME_NETCDF_RUNS = trim(OUTPUT_PATH)//trim(dom_id)//'_'//trim(FMODEL_ID)//'_runs_bmi.nc'
-    FNAME_NETCDF_PARA = trim(OUTPUT_PATH)//trim(dom_id)//'_'//trim(FMODEL_ID)//'_para_bmi.nc'
+    ! unique output tag per parameter set (output isolation for parallel tasks)
+    if (bmi_fuse_mode == 'run_pre') then
+       islash = index(param_file_local, '/', back=.true.)
+       out_tag = param_file_local(islash+1:)
+       ntag = len_trim(out_tag)
+       if (ntag > 3) then
+          if (out_tag(ntag-2:ntag) == '.nc') out_tag = out_tag(1:ntag-3)
+       end if
+    else
+       out_tag = 'default'
+    end if
+    FNAME_NETCDF_RUNS = trim(OUTPUT_PATH)//trim(dom_id)//'_'//trim(FMODEL_ID)//'_'//trim(out_tag)//'_runs_bmi.nc'
+    FNAME_NETCDF_PARA = trim(OUTPUT_PATH)//trim(dom_id)//'_'//trim(FMODEL_ID)//'_'//trim(out_tag)//'_para_bmi.nc'
 
     call DEF_PARAMS(NUMPSET)
     call DEF_SSTATS()
-    call DEF_OUTPUT(nSpat1, nSpat2, NUMPSET, numtim_sim)
+    if (this%output_flag) call DEF_OUTPUT(nSpat1, nSpat2, NUMPSET, numtim_sim)
 
     ! --- 14. Pre-loop block of FUSE_METRIC ---
     allocate(this%state0(NSTATE), this%state1(NSTATE), stat=ierr)
@@ -398,7 +419,6 @@ contains
     itim_in            = sim_beg
     this%current_day   = 0
     this%last_itim_sub = 1
-    this%output_flag   = .TRUE.
     this%ipset         = 1
 
     write(*,*) 'fuse_bmi: initialize complete, ready to update()'
@@ -575,7 +595,7 @@ contains
 
     ! close NetCDF files (driver does this after FUSE_METRIC returns)
     ierr = nf90_close(this%ncid_forc)
-    ierr = nf90_close(ncid_out)
+    if (this%output_flag) ierr = nf90_close(ncid_out)
 
     bmi_status = BMI_SUCCESS
 
